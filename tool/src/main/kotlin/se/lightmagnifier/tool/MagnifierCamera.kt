@@ -26,8 +26,8 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class CameraControl {
-    internal var freezeFrame: ((Float) -> Unit)? = null
-    fun freeze(zoom: Float): Boolean = freezeFrame?.let { it(zoom); true } ?: false
+    internal var freezeFrame: ((Float) -> Boolean)? = null
+    fun freeze(zoom: Float): Boolean = freezeFrame?.invoke(zoom) ?: false
 }
 
 @Composable
@@ -67,7 +67,14 @@ private class CameraSurface(
             crop(view.width, view.height)
         }, onReady, onFrozen, onFailure)
         stream = owner
-        control.freezeFrame = owner::freeze
+        control.freezeFrame = { zoom ->
+            val width = view.width
+            val height = view.height
+            if (width > 0 && height > 0) {
+                owner.freeze(zoom, width.toFloat() / height)
+                true
+            } else false
+        }
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
@@ -76,9 +83,9 @@ private class CameraSurface(
 
     private fun crop(width: Int, height: Int) {
         if (aspect <= 0f || width == 0 || height == 0) return
-        val viewAspect = width.toFloat() / height
+        val crop = centerCrop(aspect, width.toFloat() / height)
         view.setTransform(Matrix().apply {
-            setScale(maxOf(1f, aspect / viewAspect), maxOf(1f, viewAspect / aspect), width / 2f, height / 2f)
+            setScale(crop.scaleX, crop.scaleY, width / 2f, height / 2f)
         })
     }
 
@@ -175,13 +182,15 @@ private class CameraStream(
         }
     }
 
-    fun freeze(zoom: Float) {
+    fun freeze(zoom: Float, viewAspect: Float) {
         val tappedAt = SystemClock.elapsedRealtime()
         worker.post {
             if (closed.get()) return@post
             val frame = try {
                 frames?.let { buffer ->
-                    buffer.best(tappedAt, zoom)?.let { decode(it, buffer) }
+                    val rotated = orientation == 90 || orientation == 270
+                    val sensorAspect = if (rotated) 1f / viewAspect else viewAspect
+                    buffer.best(tappedAt, zoom, sensorAspect)?.let { decode(it, buffer) }
                 }
             } catch (_: RuntimeException) {
                 null

@@ -1,5 +1,12 @@
 package se.lightmagnifier.tool
 
+internal data class PreviewCrop(val scaleX: Float, val scaleY: Float)
+
+internal fun centerCrop(frameAspect: Float, viewAspect: Float) = PreviewCrop(
+    maxOf(1f, frameAspect / viewAspect),
+    maxOf(1f, viewAspect / frameAspect),
+)
+
 /** Owned by the camera worker. Each slot is reused until the camera closes. */
 internal class SharpFrames(val width: Int, val height: Int) {
     private class Frame(capacity: Int) {
@@ -18,14 +25,17 @@ internal class SharpFrames(val width: Int, val height: Int) {
         next = (next + 1) % slots.size
     }
 
-    fun best(now: Long, zoom: Float): ByteArray? {
+    fun best(now: Long, zoom: Float, viewAspectInSensorAxes: Float): ByteArray? {
+        val crop = centerCrop(width.toFloat() / height, viewAspectInSensorAxes)
+        val halfWidth = (width * .28f / (zoom * crop.scaleX)).toInt().coerceIn(2, width / 2 - 1)
+        val halfHeight = (height * .28f / (zoom * crop.scaleY)).toInt().coerceIn(2, height / 2 - 1)
         var best: Frame? = null
         var bestScore = Double.NEGATIVE_INFINITY
         var bestTime = Long.MIN_VALUE
         for (frame in slots) {
             val time = frame.time ?: continue
             if (now - time !in 0L..400L) continue
-            val score = sharpness(frame.bytes, zoom)
+            val score = sharpness(frame.bytes, halfWidth, halfHeight)
             if (score > bestScore || (score == bestScore && time > bestTime)) {
                 best = frame
                 bestScore = score
@@ -35,9 +45,7 @@ internal class SharpFrames(val width: Int, val height: Int) {
         return best?.bytes
     }
 
-    private fun sharpness(bytes: ByteArray, zoom: Float): Double {
-        val halfWidth = (width * .28f / zoom).toInt().coerceIn(2, width / 2 - 1)
-        val halfHeight = (height * .28f / zoom).toInt().coerceIn(2, height / 2 - 1)
+    private fun sharpness(bytes: ByteArray, halfWidth: Int, halfHeight: Int): Double {
         var sum = 0L
         var squared = 0L
         var count = 0
