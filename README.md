@@ -1,6 +1,6 @@
 # Förstoringsglas för Light Phone III
 
-Förstoringsglas visar kameran i helskärm. Nyp för att zooma. Tryck på den runda knappen för att frysa den skarpaste av de senaste bildrutorna. Tryck på krysset för att återgå till livebilden. Bilder och bildrutor behandlas i minnet.
+Förstoringsglas visar kameran i helskärm. Nyp för att zooma. Tryck på den runda knappen för att frysa den skarpaste av de senaste bildrutorna. Dra med ett finger för att panorera i den frysta bilden. Tryck på krysset för att återgå till livebilden. Bilder och bildrutor behandlas i minnet.
 
 ## Bygg
 

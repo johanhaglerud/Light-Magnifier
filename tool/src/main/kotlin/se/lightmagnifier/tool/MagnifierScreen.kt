@@ -2,7 +2,7 @@ package se.lightmagnifier.tool
 
 import android.Manifest
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -12,17 +12,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.SealedLightActivity
@@ -34,6 +37,8 @@ import com.thelightphone.sdk.shared.getOrNull
 import com.thelightphone.sdk.ui.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 private const val MaxZoom = 6f
 private enum class Permission { Checking, Granted, Denied, Unavailable }
@@ -58,6 +63,8 @@ internal class MagnifierScreen(activity: SealedLightActivity) : SimpleLightScree
         var error by remember { mutableStateOf<String?>(null) }
         var freezeError by remember { mutableStateOf(false) }
         var zoom by remember { mutableFloatStateOf(1f) }
+        var pan by remember { mutableStateOf(Offset.Zero) }
+        var viewport by remember { mutableStateOf(IntSize.Zero) }
 
         LaunchedEffect(foreground, attempt) {
             if (!foreground) {
@@ -79,31 +86,47 @@ internal class MagnifierScreen(activity: SealedLightActivity) : SimpleLightScree
             Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
                 val still = held
                 val active = foreground && permission == Permission.Granted && still == null && error == null
-                val zoomLayer = Modifier.matchParentSize().graphicsLayer {
-                    scaleX = zoom
-                    scaleY = zoom
+                val imageSize = still?.let { IntSize(it.width, it.height) }
+
+                fun transform(factor: Float, drag: Offset = Offset.Zero, fromCenter: Offset = Offset.Zero) {
+                    val nextZoom = (zoom * factor).coerceIn(1f, MaxZoom)
+                    if (imageSize != null && viewport.width > 0 && viewport.height > 0) {
+                        val nextPan = fromCenter + (pan - fromCenter) * (nextZoom / zoom) + drag
+                        pan = frozenBounds(viewport, imageSize, nextZoom).clamp(nextPan)
+                    }
+                    zoom = nextZoom
                 }
+
                 Box(
                     Modifier.matchParentSize()
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, _, factor, _ ->
-                                zoom = (zoom * factor).coerceIn(1f, MaxZoom)
+                        .onSizeChanged { viewport = it }
+                        .pointerInput(still) {
+                            detectTransformGestures { centroid, drag, factor, _ ->
+                                transform(factor, drag, centroid - Offset(size.width / 2f, size.height / 2f))
                             }
                         }
                         .semantics {
                             customActions = listOf(
-                                CustomAccessibilityAction("Zooma in") {
-                                    zoom = (zoom * 1.5f).coerceAtMost(MaxZoom); true
-                                },
-                                CustomAccessibilityAction("Zooma ut") {
-                                    zoom = (zoom / 1.5f).coerceAtLeast(1f); true
-                                },
+                                CustomAccessibilityAction("Zooma in") { transform(1.5f); true },
+                                CustomAccessibilityAction("Zooma ut") { transform(1f / 1.5f); true },
                             )
                         },
                 ) {
                     if (still != null) {
                         val image = remember(still) { still.asImageBitmap() }
-                        Image(image, "Fryst kamerabild", zoomLayer, contentScale = ContentScale.Crop)
+                        Canvas(Modifier.matchParentSize().semantics { contentDescription = "Fryst kamerabild" }) {
+                            val viewSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
+                            val bounds = frozenBounds(viewSize, IntSize(image.width, image.height), zoom)
+                            val position = bounds.clamp(pan)
+                            drawImage(
+                                image = image,
+                                dstOffset = IntOffset(
+                                    ((size.width - bounds.width) / 2f + position.x).roundToInt(),
+                                    ((size.height - bounds.height) / 2f + position.y).roundToInt(),
+                                ),
+                                dstSize = IntSize(ceil(bounds.width).toInt(), ceil(bounds.height).toInt()),
+                            )
+                        }
                     } else if (active) {
                         MagnifierCamera(
                             control, onReady = { ready = true },
@@ -116,7 +139,10 @@ internal class MagnifierScreen(activity: SealedLightActivity) : SimpleLightScree
                                 freezing = false
                                 error = message
                             },
-                            modifier = zoomLayer,
+                            modifier = Modifier.matchParentSize().graphicsLayer {
+                                scaleX = zoom
+                                scaleY = zoom
+                            },
                         )
                         LaunchedEffect(ready) {
                             if (!ready) {
@@ -163,6 +189,7 @@ internal class MagnifierScreen(activity: SealedLightActivity) : SimpleLightScree
                         freezeError = false
                         if (still != null) {
                             ready = false
+                            pan = Offset.Zero
                             held = null
                         } else {
                             freezing = control.freeze(zoom)
