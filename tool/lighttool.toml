@@ -1,0 +1,9 @@
+[tool]
+id = "se.lightmagnifier.tool"
+label = "Förstoringsglas"
+versionCode = 1
+versionName = "0.1.0"
+permissions = ["android.permission.CAMERA"]
+capabilities = []
+serverPackage = "com.lightos"
+orientation = "portrait"
