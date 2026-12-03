@@ -2,12 +2,15 @@ package se.lightmagnifier.tool
 
 import android.Manifest
 import android.graphics.Bitmap
+import android.view.KeyEvent
+import ai.onnxruntime.OrtException
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,6 +21,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -35,6 +39,7 @@ import com.thelightphone.sdk.rememberPermissionRequestLauncher
 import com.thelightphone.sdk.shared.LightServiceMethod
 import com.thelightphone.sdk.shared.getOrNull
 import com.thelightphone.sdk.ui.*
+import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.ceil
@@ -42,14 +47,38 @@ import kotlin.math.roundToInt
 
 private const val MaxZoom = 6f
 private enum class Permission { Checking, Granted, Denied, Unavailable }
+private sealed interface ReadingResult {
+    data class Ready(val blocks: List<ReadingBlock>) : ReadingResult
+    data object NoText : ReadingResult
+    data object Failed : ReadingResult
+}
 
 @InitialScreen
 internal class MagnifierScreen(activity: SealedLightActivity) : SimpleLightScreen<Unit>(activity) {
     private var foreground by mutableStateOf(false)
+    private var shutterAction: (() -> Unit)? = null
+    private val reader = PaddleReader(lightContext)
+    private val readerSettings = ReaderSettings(lightContext.dataStore)
+    private var held by mutableStateOf<Bitmap?>(null)
+    private var document by mutableStateOf<ReadingResult?>(null)
+    private var zoom by mutableFloatStateOf(1f)
+    private var pan by mutableStateOf(Offset.Zero)
 
     override fun willShow() { foreground = true }
     override fun willHide() { foreground = false }
     override fun onAppPause() { foreground = false }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!foreground || !keyCode.isShutterKey()) return super.onKeyDown(keyCode, event)
+        if (keyCode == KeyEvent.KEYCODE_CAMERA && event.repeatCount == 0) shutterAction?.invoke()
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        (foreground && keyCode.isShutterKey()) || super.onKeyUp(keyCode, event)
+
+    private fun Int.isShutterKey(): Boolean =
+        this == KeyEvent.KEYCODE_FOCUS || this == KeyEvent.KEYCODE_CAMERA
 
     @Composable
     override fun Content() {
@@ -59,12 +88,51 @@ internal class MagnifierScreen(activity: SealedLightActivity) : SimpleLightScree
         var attempt by remember { mutableIntStateOf(0) }
         var ready by remember { mutableStateOf(false) }
         var freezing by remember { mutableStateOf(false) }
-        var held by remember { mutableStateOf<Bitmap?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
         var freezeError by remember { mutableStateOf(false) }
-        var zoom by remember { mutableFloatStateOf(1f) }
-        var pan by remember { mutableStateOf(Offset.Zero) }
         var viewport by remember { mutableStateOf(IntSize.Zero) }
+
+        fun canToggleFreeze(): Boolean = foreground && permission == Permission.Granted &&
+            error == null && (held != null || ready && !freezing)
+
+        fun toggleFreeze() {
+            if (!canToggleFreeze()) return
+            freezeError = false
+            if (held != null) {
+                ready = false
+                pan = Offset.Zero
+                held = null
+                document = null
+            } else {
+                freezing = control.freeze(zoom)
+                if (!freezing) freezeError = true
+            }
+        }
+
+        val currentShutterAction by rememberUpdatedState(newValue = ::toggleFreeze)
+        DisposableEffect(Unit) {
+            shutterAction = { currentShutterAction() }
+            onDispose { shutterAction = null }
+        }
+
+        LaunchedEffect(held, foreground) {
+            val frame = held ?: return@LaunchedEffect
+            if (!foreground || document != null) return@LaunchedEffect
+            document = try {
+                val blocks = reader.read(frame)
+                if (blocks.isEmpty()) ReadingResult.NoText else ReadingResult.Ready(blocks)
+            } catch (_: OrtException) {
+                ReadingResult.Failed
+            } catch (_: IOException) {
+                ReadingResult.Failed
+            } catch (_: IllegalStateException) {
+                ReadingResult.Failed
+            } catch (_: IllegalArgumentException) {
+                ReadingResult.Failed
+            } catch (_: LinkageError) {
+                ReadingResult.Failed
+            }
+        }
 
         LaunchedEffect(foreground, attempt) {
             if (!foreground) {
@@ -177,28 +245,62 @@ internal class MagnifierScreen(activity: SealedLightActivity) : SimpleLightScree
                         }
                     }
                 } else {
-                    if (freezeError) {
-                        LightText("Försök frysa bilden igen.", LightTextVariant.Detail,
+                    val notice = when {
+                        freezeError -> "Försök frysa bilden igen."
+                        still == null -> null
+                        document == null -> "Letar efter text…"
+                        document == ReadingResult.NoText -> "Ingen text hittades."
+                        document == ReadingResult.Failed -> "Kunde inte läsa texten."
+                        else -> null
+                    }
+                    if (notice != null) {
+                        LightText(notice, LightTextVariant.Detail,
                             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 94.dp)
                                 .background(Color.Black).padding(horizontal = 10.dp, vertical = 5.dp))
                     }
-                    FreezeButton(
-                        frozen = still != null, enabled = still != null || ready && !freezing,
+                    Row(
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        freezeError = false
-                        if (still != null) {
-                            ready = false
-                            pan = Offset.Zero
-                            held = null
-                        } else {
-                            freezing = control.freeze(zoom)
-                            if (!freezing) freezeError = true
-                        }
+                        Spacer(Modifier.size(50.dp))
+                        FreezeButton(
+                            frozen = still != null, enabled = canToggleFreeze(),
+                            modifier = Modifier, onClick = ::toggleFreeze,
+                        )
+                        val result = document
+                        if (result is ReadingResult.Ready) {
+                            CameraAction(
+                                "Visa text", Modifier,
+                                onClick = { navigateTo({ ReadingScreen(it, result.blocks, readerSettings) }) },
+                            ) {
+                                Icon(painterResource(R.drawable.ic_reading), contentDescription = null, tint = Color.White)
+                            }
+                        } else Spacer(Modifier.size(50.dp))
                     }
+                }
+                CameraAction(
+                    "Textstorlek",
+                    Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp),
+                    onClick = { navigateTo({ ReaderSizeScreen(it, readerSettings) }) },
+                ) {
+                    LightIcon(LightIcons.SETTINGS, contentDescription = null)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CameraAction(label: String, modifier: Modifier, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        modifier.size(50.dp).background(Color.Black.copy(alpha = .85f), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = .65f), CircleShape)
+            .semantics { contentDescription = label }
+            .lightClickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
     }
 }
 

@@ -1,0 +1,18 @@
+PP-DocLayoutV4 ONNX
+Copyright 2026 OmniDoc (https://omnidoc.top)
+
+This product contains code derived from PaddleX (https://github.com/PaddlePaddle/PaddleX),
+Copyright PaddlePaddle Authors, licensed under the Apache License, Version 2.0: the reading-order
+decoding of PP-DocLayoutV4 (relation and successor logits) follows PaddleX's implementation.
+
+PP-DocLayoutV4 is a model by the PaddlePaddle team. The model file is distributed separately and
+is subject to its upstream terms.
+
+PP-OCRv6 small detection, recognition, and character dictionary:
+Copyright PaddlePaddle Authors, licensed under Apache-2.0.
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx
+
+Android menu_book icon from Material Design Icons:
+Copyright Google, licensed under Apache-2.0.
+https://github.com/google/material-design-icons
